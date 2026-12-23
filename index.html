@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knot map</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <label class="button primary" id="openLabel">Upload image
+    <input type="file" id="file" accept=".svg,.png,.jpg,.jpeg,.webp,.gif,.bmp,image/*">
+  </label>
+  <h1 id="name"></h1>
+
+  <div class="field">
+    <label for="width">Size</label>
+    <input type="number" id="width" min="0" step="any" aria-label="Width">
+    <span>×</span>
+    <input type="number" id="height" min="0" step="any" aria-label="Height">
+    <select id="unit" aria-label="Unit">
+      <option value="in">in</option>
+      <option value="ft">ft</option>
+      <option value="cm">cm</option>
+    </select>
+    <button type="button" id="auto" title="Set the size so the thinnest outline is one knot wide at this quality">Match outline</button>
+  </div>
+  <fieldset class="field" id="quality">
+    <legend>Knots per inch</legend>
+  </fieldset>
+  <div class="field">
+    <label for="knotHeight">Knot height</label>
+    <input type="number" id="knotHeight" min="25" max="400" step="5" value="100">
+    <span>% of width</span>
+  </div>
+  <label class="check"><input type="checkbox" id="trim" checked> Trim empty margin</label>
+
+  <div class="downloads">
+    <button type="button" id="savePixels" title="One pixel per knot, for loom and rug CAD software">Save knot PNG</button>
+    <button type="button" id="saveChart" title="Enlarged, with grid lines and knot numbers, for printing">Save chart PNG</button>
+  </div>
+</header>
+
+<main>
+  <div class="views compare">
+    <section class="pane">
+      <h2>Drawing</h2>
+      <canvas id="source" tabindex="0" aria-label="Original drawing. Drag or use arrow keys to move, plus and minus to zoom, 0 to fit."></canvas>
+    </section>
+    <!-- app.js adds one knot map pane per quality here -->
+    <div class="viewbar">
+      <label class="check"><input type="checkbox" id="compare" checked> Compare all qualities</label>
+      <label class="check"><input type="checkbox" id="sync" checked> Sync views</label>
+      <label class="check"><input type="checkbox" id="grid" checked> Show grid</label>
+      <span class="zoom">
+        <button type="button" id="zoomOut" aria-label="Zoom out">−</button>
+        <button type="button" id="zoomIn" aria-label="Zoom in">+</button>
+        <button type="button" id="fit">Fit</button>
+      </span>
+      <output id="readout"></output>
+    </div>
+  </div>
+
+  <aside>
+    <section>
+      <h2>Outlines</h2>
+      <p class="hint" id="outlineHint">How many knots wide each outline is drawn.</p>
+      <ul id="outlines"></ul>
+    </section>
+    <section>
+      <h2>Yarns</h2>
+      <div class="field" id="colourField" hidden>
+        <label for="colours">Yarn colours</label>
+        <input type="number" id="colours" min="2" max="32" step="1" value="16">
+      </div>
+      <ul id="yarns"></ul>
+    </section>
+    <ul id="notes" role="status"></ul>
+  </aside>
+</main>
+<div id="error" role="alert" hidden></div>
+
+<script>
+  // Loaded under a new address each time, or the browser may keep running an old copy after a change.
+  for (const name of ['lines', 'even-lines', 'snap-edges', 'even-bands', 'engine', 'svg-reader', 'image-map', 'sample', 'app']) {
+    document.write(`<script src="js/${name}.js?${Date.now()}"><\/script>`);
+  }
+</script>
+</body>
+</html>
