@@ -8,6 +8,7 @@
   if (!root.KnotLines && typeof require === 'function') require('./even-lines.js'); // Node; the page loads it itself
   if (!root.KnotSnap && typeof require === 'function') require('./snap-edges.js');
   if (!root.KnotBands && typeof require === 'function') require('./even-bands.js');
+  if (!root.KnotStyles && typeof require === 'function') require('./styles.js');
 
   // ---------- path data -> polylines ----------
 
@@ -679,11 +680,37 @@
     return round && !shape.stroke && r > 1.98 && r < full ? full / r : 1;
   }
 
+  /** Centre a shape on the line between two knots instead of on a knot, for an even number of knots across. */
+  function centreBetween(item) {
+    if (item.within) { item.between = item.within.between; return; }
+    if (!item.shape.evenCount) return;
+    item.between = true;
+    item.dx = (item.flipX ? -1 : 1) * Math.round((item.flipX ? -1 : 1) * item.x) - item.x;
+    item.dy = (item.flipY ? -1 : 1) * Math.round((item.flipY ? -1 : 1) * item.y) - item.y;
+    item.midX = item.x + item.dx; item.midY = item.y + item.dy;
+    item.mirrorX = item.evenX; item.mirrorY = item.evenY;
+  }
+
+  /** Turn corner-to-corner steps of a one-knot line into a staircase, adding the knot on the inside. */
+  function makeStairs({ cells, W, H }) {
+    const line = cells.slice(), on = i => line[i] === 2;
+    for (let r = 0; r < H - 1; r++) for (let c = 0; c < W - 1; c++) {
+      const a = r * W + c, b = a + 1, d = a + W, e = d + 1;
+      if (on(a) && on(e) && !on(b) && !on(d)) cells[line[b] === 1 ? b : d] = 2;
+      if (on(b) && on(d) && !on(a) && !on(e)) cells[line[a] === 1 ? a : e] = 2;
+    }
+  }
+
   /** Copy the first half of a symmetrical shape over its second half. */
   function mirrorCells(g, item) {
     const { cells, W, H } = g, at = (c, r) => c >= 0 && r >= 0 && c < W && r < H ? cells[r * W + c] : 0;
-    const mc = Math.floor((item.flipX ? -1 : 1) * item.midX) - g.c0;
-    const mr = Math.floor((item.flipY ? -1 : 1) * item.midY) - g.r0;
+    const x = (item.flipX ? -1 : 1) * item.midX, y = (item.flipY ? -1 : 1) * item.midY;
+    const mc = Math.floor(x) - g.c0, mr = Math.floor(y) - g.r0;
+    if (item.between) { // the axis runs between two knots
+      if (item.mirrorX) for (let r = 0; r < H; r++) for (let c = Math.round(x) - g.c0; c < W; c++) cells[r * W + c] = at(2 * (Math.round(x) - g.c0) - 1 - c, r);
+      if (item.mirrorY) for (let r = Math.round(y) - g.r0; r < H; r++) for (let c = 0; c < W; c++) cells[r * W + c] = at(c, 2 * (Math.round(y) - g.r0) - 1 - r);
+      return;
+    }
     if (item.evenXY) { // also the same across its diagonals, as a circle is
       for (let r = 0; r <= mr; r++) for (let c = 0; c <= mc; c++) if (mc - c < mr - r) cells[r * W + c] = at(mc - (mr - r), mr - (mc - c));
     }
@@ -883,12 +910,39 @@
     }
   }
 
+  /**
+   * Outlines of second priority give way to the filling: such an outline only gets the knots it covers
+   * more of than anything else does. `lineOf` holds which outline each knot was drawn for, or -1.
+   */
+  function yieldOutlines(cells, cols, rows, outlines, lineOf, ink, { labels, w, cw: fine }) {
+    const drawn = cells.slice();
+    for (let i = 0; i < cells.length; i++) {
+      const c = i % cols, r = (i - c) / cols;
+      let id = lineOf[i];
+      if (id >= 0 && outlines[id].priority !== 2) continue; // first priority keeps its knots
+      for (let k = 0; k < 8 && id < 0; k++) {
+        const x = c + DX[k], y = r + DY[k];
+        if (x >= 0 && y >= 0 && x < cols && y < rows && lineOf[y * cols + x] >= 0 && outlines[lineOf[y * cols + x]].priority === 2) id = lineOf[y * cols + x];
+      }
+      if (id < 0) continue;
+      const found = new Map();
+      for (let y = r * fine; y < (r + 1) * fine; y++) for (let x = c * fine; x < (c + 1) * fine; x++) {
+        const v = labels[y * w + x];
+        found.set(v, (found.get(v) || 0) + 1);
+      }
+      const most = [...found].sort((a, b) => b[1] - a[1])[0][0], v = ink(outlines[id].color);
+      if (most === v || (lineOf[i] === id && drawn[i] === v)) cells[i] = most;
+    }
+  }
+
   // ---------- whole drawing -> knot map ----------
 
   /**
-   * options: { area: {x,y,w,h}, cols, knotHeight (height/width of a knot), widths: {outlineKey: knots} }
+   * options: { area: {x,y,w,h}, cols, knotHeight (height/width of a knot), widths: {outlineKey: knots}, styles }
+   * styles: { looks, tips } as in styles.js, and outlines: {outlineKey: { steps: 'stairs', priority: 2 }}
    */
-  function makeKnotMap(shapes, { area, cols, knotHeight = 1, widths = {} }) {
+  function makeKnotMap(shapes, { area, cols, knotHeight = 1, widths = {}, styles = {} }) {
+    shapes = root.KnotStyles.applyStyles(shapes, styles, { w: area.w / cols, h: area.w / cols * knotHeight });
     let cellW, cellH, rows, y0, items, centres;
     const layOut = oddRows => {
       cellW = area.w / cols; cellH = cellW * knotHeight;
@@ -912,10 +966,11 @@
     const inMiddle = centres.some(c => Math.abs(c.x - cols / 2) < 0.5 && Math.abs(c.y - rows / 2) < 0.5);
     if (inMiddle && !(cols & rows & 1)) { cols |= 1; layOut(true); }
     arrange(items, centres, cols, rows);
-    items.forEach(followBase);
+    items.forEach(item => { followBase(item); centreBetween(item); });
     const halfStroke = item => item.shape.stroke ? item.shape.strokeWidth / Math.sqrt(cellW * cellH) / 2 : 0;
     findRims(items, halfStroke);
     const owner = new Int32Array(cols * rows).fill(-1); // which shape's fill shows at each knot
+    const lineOf = new Int32Array(cols * rows).fill(-1); // which entry of `outlines` was drawn at each knot
     const stroked = new Uint8Array(cols * rows); // knots that show a real outline
     const exact = new Uint8Array(cols * rows); // knots of shapes whose bands were laid out in whole knots
     const motifOf = new Array(cols * rows).fill(null); // middle of the symmetrical shape showing at each knot
@@ -933,9 +988,10 @@
       // A one-knot line steps corner to corner on diagonals, so on average it covers 0.9 of a knot.
       const off = (knots === 1 ? 0.9 : knots) / trueKnots - 1;
       // Knots are whole, so a width can land well off the drawing. `off` is by how much, 0 if minor.
-      return { ...o, trueKnots, auto, knots, off: Math.abs(off) >= 0.15 ? off : 0 };
+      const { steps, priority = 1 } = styles.outlines?.[o.key] || {};
+      return { ...o, trueKnots, auto, knots, off: Math.abs(off) >= 0.15 ? off : 0, steps, priority };
     });
-    const knotsFor = new Map(outlines.map(o => [o.key, o.knots]));
+    const idOf = new Map(outlines.map((o, i) => [o.key, i]));
     const borders = []; // outlines of the motifs that others are arranged around
     let lostFills = 0, evened = [];
 
@@ -945,9 +1001,11 @@
         closed: p.closed,
         pts: p.pts.map((v, i) => i % 2 ? (flipY ? -1 : 1) * (item.y + (v - item.y) * grow + item.dy) : (flipX ? -1 : 1) * (item.x + (v - item.x) * grow + item.dx)),
       }));
+      const line = s.stroke ? idOf.get(outlineKey(s)) : -1, knots = s.stroke ? outlines[line].knots : 0;
       const g = rasterShape(lines, {
-        fill: !!s.fill, evenOdd: s.evenOdd, squareCorners: s.squareCorners, knots: s.stroke ? knotsFor.get(outlineKey(s)) : 0, trimTips: !s.stroke && root.KnotBands.isStraight(item.lines),
+        fill: !!s.fill, evenOdd: s.evenOdd, squareCorners: s.squareCorners, knots, trimTips: !s.stroke && root.KnotBands.isStraight(item.lines),
       });
+      if (knots === 1 && outlines[line].steps === 'stairs') makeStairs(g);
       mirrorCells(g, item);
       const ink = [0, s.fill ? yarn(s.fill) : 0, s.stroke ? yarn(s.stroke) : 0];
       const mask = { c0: flipX ? -g.c0 - g.W : g.c0, r0: flipY ? -g.r0 - g.H : g.r0, W: g.W, H: g.H, cells: g.cells };
@@ -955,7 +1013,7 @@
       if (flipY) { g.cells.reverse(); for (let r = 0; r < g.H; r++) g.cells.subarray(r * g.W, (r + 1) * g.W).reverse(); }
       keepRims(item, mask, halfStroke);
       if (item.isBase) item.mask = mask;
-      const motif = item.centre ? item.centre.mirror ||= { mx: Math.round(2 * (item.x + item.dx) - 1), my: Math.round(2 * (item.y + item.dy) - 1), diagonal: item.evenXY } : null;
+      const motif = item.between ? { mx: Math.round(2 * item.midX - 1), my: Math.round(2 * item.midY - 1), diagonal: false } : item.centre ? item.centre.mirror ||= { mx: Math.round(2 * (item.x + item.dx) - 1), my: Math.round(2 * (item.y + item.dy) - 1), diagonal: item.evenXY } : null;
       let filled = 0;
       const touching = [], border = { knots: [], ink: ink[2] };
       if (s.stroke && item.centre) borders.push(border);
@@ -971,6 +1029,7 @@
         cells[at] = ink[v];
         (v === 2 ? border : strip).knots.push(at);
         owner[at] = v === 1 ? id : -1;
+        lineOf[at] = v === 2 ? line : -1;
         motifOf[at] = motif;
         exact[at] = item.within || item.hasBand ? 1 : 0;
         stroked[at] = v === 2 || item.hasStrip || item.hasBand ? 1 : 0;
@@ -1010,6 +1069,11 @@
         const own = outlines.filter(o => yarn(o.color) === v).sort((a, b) => Math.abs(a.trueKnots - width) - Math.abs(b.trueKnots - width))[0];
         return own && Math.abs(own.trueKnots - width) < 0.5 ? own.knots : 0;
       }, i => stroked[i] === 1, i => motifOf[i]);
+      if (outlines.some(o => o.priority === 2)) {
+        // A width set by hand counts here too.
+        const half = item => item.shape.stroke && widths[outlineKey(item.shape)] ? widths[outlineKey(item.shape)] / 2 : halfStroke(item);
+        yieldOutlines(cells, cols, rows, outlines, lineOf, yarn, finePicture(items, cols, rows, fine, yarn, half));
+      }
     }
     const counts = new Array(palette.length + 1).fill(0);
     for (const v of cells) counts[v]++;

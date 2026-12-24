@@ -1,11 +1,14 @@
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
+  const newStyles = () => ({ looks: {}, outlines: {}, tips: {} });
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
   let drawing = null;   // { name, page, notes, image, bitmap } plus shapes (SVG) or pixels (PNG, JPG...)
   let map = null;       // knot map of the chosen quality
   let widths = {};      // outline widths set by hand, kept separately for each quality
+  let styles = newStyles(); // variants, corners, line styles and priorities; the same for every quality
+  let tips = [];        // corners of the drawing that can be clicked: { ids, x, y }
   let inches = 12;      // finished width of the piece
   let quality = 10;     // knots per inch
   let ground = '#ffffff';
@@ -71,6 +74,9 @@
       if (drawing) URL.revokeObjectURL(drawing.image.src);
       drawing = { name, image, bitmap, ...art };
       widths = {};
+      styles = newStyles();
+      tips = drawing.shapes ? visibleTips(drawing.shapes) : [];
+      looks = drawing.shapes ? KnotStyles.listLooks(drawing.shapes) : [];
       $('name').textContent = $('name').title = name;
       $('error').hidden = true;
       $('colours').value = drawing.pixels ? drawing.pixels.autoColours : 16;
@@ -83,6 +89,32 @@
       if (id === loadId) showError(e.message);
     }
   }
+
+  let looks = []; // kinds of shape in the drawing
+
+  /** Tips that can be seen, with those of stacked copies of one shape taken together. */
+  function visibleTips(shapes) {
+    const { w, h } = KnotEngine.artworkBounds(shapes) || drawing.page, near = Math.max(w, h) / 80, out = [];
+    const test = document.createElement('canvas').getContext('2d');
+    const outlines = shapes.map(s => {
+      const path = new Path2D();
+      for (const { pts } of s.subpaths) {
+        path.moveTo(pts[0], pts[1]);
+        for (let i = 2; i < pts.length; i += 2) path.lineTo(pts[i], pts[i + 1]);
+        path.closePath();
+      }
+      return path;
+    });
+    for (const t of KnotStyles.findTips(shapes)) {
+      if (shapes.some((s, k) => k > t.shape && s.fill && test.isPointInPath(outlines[k], t.x, t.y, s.evenOdd ? 'evenodd' : 'nonzero'))) continue;
+      const same = out.find(o => Math.hypot(o.x - t.x, o.y - t.y) < near);
+      if (same) same.ids.push(t.id); else out.push({ ids: [t.id], x: t.x, y: t.y });
+    }
+    return out;
+  }
+
+  const CORNERS = { drawn: ['As drawn', '#ffffff'], pointed: ['Pointed', '#ffc400'], smooth: ['Smooth', '#46c8ff'], wide: ['Wide', '#78e678'] };
+  const cornerOf = id => styles.tips[id] || styles.looks[KnotStyles.lookKey(drawing.shapes[+id.split('/')[0]])]?.corners || 'drawn';
 
   function area() {
     const { shapes, pixels, page } = drawing;
@@ -164,7 +196,7 @@
 
   function build(pane) {
     const { shapes, pixels } = drawing;
-    const options = { area: area(), cols: Math.max(4, Math.round(inches * pane.q)), knotHeight: clean($('knotHeight')) / 100, widths: widths[pane.q] };
+    const options = { area: area(), cols: Math.max(4, Math.round(inches * pane.q)), knotHeight: clean($('knotHeight')) / 100, widths: widths[pane.q], styles };
     const m = pane.map = pixels ? KnotImage.makeImageMap(pixels, options) : KnotEngine.makeKnotMap(shapes, options);
     pane.stale = false;
     pane.size.textContent = `${m.cols} × ${m.rows} knots`;
@@ -217,7 +249,40 @@
   const offText = off => off >= 1 ? `${(off + 1).toFixed(1)} times as thick as drawn`
     : `${Math.round(Math.abs(off) * 100)}% ${off < 0 ? 'thinner' : 'thicker'} than drawn`;
 
+  /** A labelled list of choices: { value: text }. The first is the default. */
+  function choice(label, about, options, value, change) {
+    const select = el('select', {}, ...Object.entries(options).map(([v, text]) => el('option', { value: v, textContent: text, selected: v === value })));
+    select.setAttribute('aria-label', `${label}, ${about}`);
+    select.onchange = () => {
+      const at = [...document.querySelectorAll('aside select')].indexOf(select);
+      change(select.value);
+      rebuild();
+      document.querySelectorAll('aside select')[at]?.focus(); // the panel was redrawn
+    };
+    return el('label', {}, label, select);
+  }
+
+  function showShapes() {
+    $('shapesSection').hidden = !drawing.shapes;
+    $('cornersField').hidden = !tips.length;
+    $('shapes').replaceChildren(...looks.map(l => {
+      const sample = swatch(l.fill || 'transparent'), about = `${l.fill || 'no fill'}${l.stroke ? ` with outline ${l.stroke}` : ''}`;
+      if (l.stroke) sample.style.border = `4px solid ${l.stroke}`;
+      const now = styles.looks[l.key] || {}, set = (name, value) => { (styles.looks[l.key] ||= {})[name] = value; };
+      const own = tips.flatMap(t => t.ids).filter(id => styles.tips[id] && KnotStyles.lookKey(drawing.shapes[+id.split('/')[0]]) === l.key).length;
+      return el('li', {}, sample, el('span', { className: 'text' }, `${l.shapes} ${l.shapes === 1 ? 'shape' : 'shapes'}`,
+        ...(own ? [el('small', {}, `${own} ${own === 1 ? 'tip' : 'tips'} set by hand`)] : [])),
+      el('span', { className: 'options' },
+        choice('Variant', about, { '': 'Standard', slim: 'Slim', full: 'Full', even: 'Even count' }, now.size || '', v => set('size', v)),
+        ...(l.tips ? [choice('Corners', about, Object.fromEntries(Object.entries(CORNERS).map(([k, [text]]) => [k, text])), now.corners || 'drawn', v => {
+          set('corners', v);
+          for (const id of Object.keys(styles.tips)) if (KnotStyles.lookKey(drawing.shapes[+id.split('/')[0]]) === l.key) delete styles.tips[id];
+        })] : [])));
+    }));
+  }
+
   function showPanels() {
+    showShapes();
     const { pixels } = drawing;
     $('auto').hidden = $('outlineHint').hidden = !!pixels;
     $('colourField').hidden = !pixels;
@@ -238,7 +303,10 @@
         el('span', { className: 'text' }, `${o.width} units wide`,
           el('small', {}, `${o.trueKnots.toFixed(1)} knots to scale, ${o.shapes} ${o.shapes === 1 ? 'shape' : 'shapes'}`),
           ...(o.off ? [el('small', { className: 'warn' }, offText(o.off))] : [])),
-        el('span', { className: 'stepper' }, step(-1, 'Thinner', '−'), el('output', { textContent: o.knots }), step(1, 'Thicker', '+')));
+        el('span', { className: 'stepper' }, step(-1, 'Thinner', '−'), el('output', { textContent: o.knots }), step(1, 'Thicker', '+')),
+        ...(pixels ? [] : [el('span', { className: 'options' },
+          choice('Priority', `outline ${o.color}`, { 1: 'P1, kept', 2: 'P2, yields' }, String(o.priority), v => { (styles.outlines[o.key] ||= {}).priority = +v; }),
+          ...(o.knots === 1 && o.priority === 1 ? [choice('45° lines', `outline ${o.color}`, { '': 'Diagonal', stairs: 'Staircase' }, o.steps || '', v => { (styles.outlines[o.key] ||= {}).steps = v; })] : []))]));
     }));
     if (!map.outlines.length) $('outlines').append(el('li', { textContent: pixels ? 'Outline widths can only be set for SVG files. In this image they follow the pixels.' : 'This drawing has no outlines.' }));
 
@@ -330,6 +398,18 @@
       if (small >= 1.5) lines(10, small >= 4 ? 0.6 : 0.25);
     }
 
+    if (pane === sourcePane && editing()) {
+      for (const t of tips) {
+        ctx.beginPath();
+        ctx.arc(X(t.x), Y(t.y), w < 400 ? 4 : 6, 0, 2 * Math.PI);
+        ctx.fillStyle = CORNERS[cornerOf(t.ids[0])][1];
+        ctx.fill();
+        ctx.strokeStyle = '#23282b';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
     // The knot under the cursor, marked at the same spot in every pane.
     const k = hoverCell(map);
     if (k) {
@@ -340,6 +420,24 @@
         ctx.strokeRect(x - grow, y - grow, cw + 2 * grow, ch + 2 * grow);
       }
     }
+  }
+
+  const editing = () => $('corners').checked && tips.length > 0;
+
+  /** The corner marker at a point of the drawing pane, in pane pixels. */
+  function tipAt({ x, y }) {
+    if (!editing()) return null;
+    const { canvas, view } = sourcePane;
+    const off = t => Math.hypot((t.x - view.x) * view.scale + canvas.clientWidth / 2 - x, (t.y - view.y) * view.scale + canvas.clientHeight / 2 - y);
+    const near = tips.reduce((a, b) => off(b) < off(a) ? b : a);
+    return off(near) <= 14 ? near : null;
+  }
+
+  /** Give one tip the next corner style. */
+  function nextCorner(tip) {
+    const names = Object.keys(CORNERS), style = names[(names.indexOf(cornerOf(tip.ids[0])) + 1) % names.length];
+    for (const id of tip.ids) styles.tips[id] = style;
+    rebuild();
   }
 
   function hoverCell(map) {
@@ -393,6 +491,7 @@
   for (const pane of panes) {
     const { canvas } = pane;
     const fingers = new Map();
+    let pressed = null; // corner marker pressed, until the pointer moves away
     const pos = e => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
 
     canvas.addEventListener('wheel', e => {
@@ -406,11 +505,16 @@
       if (!map || e.button > 1) return;
       canvas.setPointerCapture(e.pointerId);
       fingers.set(e.pointerId, pos(e));
+      const tip = pane === sourcePane && fingers.size === 1 && tipAt(pos(e));
+      pressed = tip ? { tip, ...pos(e) } : null;
       canvas.classList.add('dragging');
     });
     canvas.addEventListener('pointermove', e => {
       if (!map) return;
       const p = pos(e), from = fingers.get(e.pointerId);
+      if (pressed && Math.hypot(p.x - pressed.x, p.y - pressed.y) < 5) return; // a click, not a drag
+      pressed = null;
+      if (pane === sourcePane) canvas.style.cursor = !from && tipAt(p) ? 'pointer' : '';
       if (from) {
         const other = [...fingers].find(([id]) => id !== e.pointerId)?.[1];
         if (other) { // pinch: each finger accounts for its own half of the movement
@@ -426,8 +530,8 @@
       draw();
     });
     const release = e => { fingers.delete(e.pointerId); if (!fingers.size) canvas.classList.remove('dragging'); };
-    canvas.addEventListener('pointerup', release);
-    canvas.addEventListener('pointercancel', release);
+    canvas.addEventListener('pointerup', e => { const click = pressed; pressed = null; release(e); if (click) nextCorner(click.tip); });
+    canvas.addEventListener('pointercancel', e => { pressed = null; release(e); });
     canvas.addEventListener('pointerleave', () => { hover = null; showReadout(); draw(); });
 
     canvas.addEventListener('keydown', e => {
@@ -532,6 +636,7 @@
     draw();
   };
   $('grid').onchange = () => draw();
+  $('corners').onchange = () => draw();
   $('sync').onchange = () => { if (map && $('sync').checked) setView(lastUsed, lastUsed.view); };
   const zoomButton = factor => () => {
     if (!map) return;

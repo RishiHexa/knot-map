@@ -52,6 +52,7 @@
       <label class="check"><input type="checkbox" id="compare" checked> Compare all qualities</label>
       <label class="check"><input type="checkbox" id="sync" checked> Sync views</label>
       <label class="check"><input type="checkbox" id="grid" checked> Show grid</label>
+      <label class="check" id="cornersField" title="Click a petal tip or other point on the drawing to change only that one"><input type="checkbox" id="corners"> Edit corners</label>
       <span class="zoom">
         <button type="button" id="zoomOut" aria-label="Zoom out">−</button>
         <button type="button" id="zoomIn" aria-label="Zoom in">+</button>
@@ -64,8 +65,13 @@
   <aside>
     <section>
       <h2>Outlines</h2>
-      <p class="hint" id="outlineHint">How many knots wide each outline is drawn.</p>
+      <p class="hint" id="outlineHint">How many knots wide each outline is drawn. In tight spots a P1 outline keeps its knots; a P2 outline yields to the filling.</p>
       <ul id="outlines"></ul>
+    </section>
+    <section id="shapesSection">
+      <h2>Shapes</h2>
+      <p class="hint">Applies to every quality. To change a single tip, turn on Edit corners below the drawing.</p>
+      <ul id="shapes"></ul>
     </section>
     <section>
       <h2>Yarns</h2>
@@ -82,7 +88,7 @@
 
 <script>
   // Loaded under a new address each time, or the browser may keep running an old copy after a change.
-  for (const name of ['lines', 'even-lines', 'snap-edges', 'even-bands', 'engine', 'svg-reader', 'image-map', 'sample', 'app']) {
+  for (const name of ['lines', 'even-lines', 'snap-edges', 'even-bands', 'styles', 'engine', 'svg-reader', 'image-map', 'sample', 'app']) {
     document.write(`<script src="js/${name}.js?${Date.now()}"><\/script>`);
   }
 </script>
